@@ -19,12 +19,14 @@ directorio de trabajo) y los nombres de archivo se conservan en cada paso:
     .venv/bin/python preparar.py rotar      # imagenes/ -> rotadas/
     .venv/bin/python preparar.py recortar   # rotadas/ -> recortadas/
     .venv/bin/python preparar.py normalizar # recortadas/ -> normalizadas/
+    .venv/bin/python preparar.py mejorar    # normalizadas/ -> validadas/
     .venv/bin/python preparar.py ambos --debug  # rotar + recortar
 
 Opciones: `--angle` (ángulo manual, solo rotar/ambos; se ignora con advertencia
 en recortar), `--padding`, `--top-offset`, `--bottom-offset`, `--debug`
-(guarda en `debug/`: `<stem>_limites.png` con el rectángulo de recorte y
-`<stem>_angulo.png` con el ángulo de rotación marcado en azul),
+(guarda en `debug/`: `<stem>_limites.png` con el rectángulo de recorte,
+`<stem>_angulo.png` con el ángulo de rotación marcado en azul y
+`<stem>_grilla.png` con la grilla detectada por `mejorar` en rojo),
 `--tolerancia` (tolerancia relativa del gate de aspecto, default 0.02 = ±2%)
 y `--sin-validar` (saltea el gate).
 
@@ -32,7 +34,8 @@ y `--sin-validar` (saltea el gate).
 - `validar_relacion_aspecto` corre en `recortar_tabla` después de
   `detect_bounds` y antes de cortar/escribir: relación ancho/alto de los
   límites detectados contra `RATIO_REF = 0.690` (mediana de las tablas
-  aprobadas en `validadas/`, rango 0.6889-0.6919).
+  aprobadas, rango 0.6889-0.6919). Constante fija: `validadas/` ahora también
+  recibe las salidas de `mejorar`.
 - Gate estricto para todas las páginas, sin exenciones. Fuera de tolerancia:
   `ValueError`, no se escribe el recorte, `main()` reporta `ERROR` y continúa
   (código de salida 1).
@@ -40,17 +43,21 @@ y `--sin-validar` (saltea el gate).
   tabla hasta el pie MODELO: la publicidad de pie o intercalada queda dentro
   del recorte (no se corta). Política decidida tras el caso 005, donde el corte
   de publicidad perdía la última fila y la exención del gate lo dejaba pasar.
-- `validadas/` — recortes aprobados manualmente; fuente de `RATIO_REF`.
+- `validadas/` — salidas de `mejorar` (sobrescribe todo, incluido el trabajo
+  manual previo); históricamente fuente de `RATIO_REF`.
 
 ## Estructura de carpetas
 - `imagenes/` — escaneos de entrada (no modificar ni borrar).
 - `rotadas/` — imágenes enderezadas; salida de `rotar`, entrada de `recortar`.
 - `recortadas/` — tablas recortadas; entrada de `normalizar`.
-- `normalizadas/` — salidas de `normalizar` (lienzo canónico uniforme).
-- `debug/` — diagnósticos: `<stem>_limites.png` (rectángulo de recorte) y
+- `normalizadas/` — salidas de `normalizar` (lienzo canónico uniforme);
+  entrada de `mejorar`.
+- `debug/` — diagnósticos: `<stem>_limites.png` (rectángulo de recorte),
   `<stem>_angulo.png` (ángulo aplicado en azul: texto, línea horizontal de
-  referencia, línea inclinada y arco).
-- `validadas/` — recortes aprobados manualmente (referencia de aspecto).
+  referencia, línea inclinada y arco) y `<stem>_grilla.png` (grilla de
+  `mejorar` en rojo).
+- `validadas/` — salidas de `mejorar`: blanco/negro limpios, mismo lienzo
+  2070 × 3000 y mismo nombre.
 - `tablas/` — salidas del flujo antiguo (legacy, no se usa ni se borra).
 - `preparar.py` — script único (CLI + pipeline).
 
@@ -61,7 +68,27 @@ y `--sin-validar` (saltea el gate).
 - `recortar_tabla`: detect_bounds (con fallback_vertical_bounds) → gate de
   aspecto → recorte con padding/offsets → guarda en `recortadas/`.
 - `normalizar_imagen`: lienzo canónico uniforme sobre las recortadas.
+- `mejorar_imagen`: binarizar_mejorada (aplanar_fondo + Otsu) → limpiar_ruido →
+  reconstruir_textos → reconstruir_grilla → guarda en `validadas/`.
 - `ambos` procesa imagen por imagen: rotar → guardar → recortar lo guardado.
+
+Detalles de `mejorar`:
+- `aplanar_fondo`: cierre morfológico grande estima el fondo grisáceo; dividir
+  por él deja el papel blanco. Dentro de bloques negros (fondo estimado negro)
+  se conserva el gris original para no invertir la publicidad.
+- `limpiar_ruido`: elimina componentes de tinta < `AREA_MIN_RUIDO` (granulado) y
+  rellena huecos de fondo < `AREA_MAX_HUECO` (micro-huecos del negro). Dentro de
+  los bloques de publicidad se usa `AREA_MIN_RUIDO_PUBLICIDAD` (texto grueso).
+- `reconstruir_textos`: cierre 2×2 para reconectar trazos cortados.
+- `reconstruir_grilla`: horizontales sobre el fondo aplanado con umbral
+  permisivo (<200), verticales sobre la máscara limpia; candidatos = bandas
+  finas; `reticula` ajusta paso (autocorrelación, `paso_reticula`) y fase,
+  descarta espurios y completa huecos sin salir de los extremos. Cada
+  separador se limpia de su versión degradada y se repinta recto (~3 px) solo
+  en zona `libre` (fuera de filas macizas y recuadros blancos de publicidad).
+  Los bloques negros (`bloques_publicidad`) se pegan al final. Si las
+  verticales no se recuperan con confianza (12-30 columnas), se conservan las
+  originales (`columnas = []`) en vez de inventar grilla.
 
 Detalles de detección:
 - `detect_angle`: consenso de `angulos_por_banda` (concentración de tinta por
@@ -90,7 +117,8 @@ Detalles de detección:
   captura, imprime `ERROR <archivo>: ...` y termina con código 1 si hubo fallos
   (pero continúa procesando el resto).
 - `recortar` sin imágenes en `rotadas/` es un error de CLI: pide ejecutar
-  `rotar` primero.
+  `rotar` primero. `mejorar` sin imágenes en `normalizadas/` pide ejecutar
+  `normalizar` primero.
 - Rutas con `pathlib.Path`; extensiones válidas en la constante `EXTS`
   (.png, .jpg, .jpeg, .tif, .tiff, .webp); carpetas en constantes `DIR_*`.
 - Parámetros de detección son heurísticos (fracciones de w/h); al ajustarlos,
