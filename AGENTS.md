@@ -54,8 +54,8 @@ y `--sin-validar` (saltea el gate).
 - `debug/` — diagnósticos: `<stem>_limites.png` (rectángulo de recorte) y
   `<stem>_angulo.png` (ángulo aplicado en azul: texto, línea horizontal de
   referencia, línea inclinada y arco).
-- `validadas/` — salidas de `mejorar`: blanco/negro limpios, mismo lienzo
-  2070 × 3000 y mismo nombre.
+- `validadas/` — salidas de `mejorar`: sin trama y con niveles ajustados,
+  mismo lienzo 2070 × 3000 y mismo nombre.
 - `tablas/` — salidas del flujo antiguo (legacy, no se usa ni se borra).
 - `preparar.py` — script único (CLI + pipeline).
 
@@ -66,23 +66,18 @@ y `--sin-validar` (saltea el gate).
 - `recortar_tabla`: detect_bounds (con fallback_vertical_bounds) → gate de
   aspecto → recorte con padding/offsets → guarda en `recortadas/`.
 - `normalizar_imagen`: lienzo canónico uniforme sobre las recortadas.
-- `mejorar_imagen`: binarizar_mejorada (aplanar_fondo + Otsu) → limpiar_ruido →
-  reconstruir_textos → limpieza fuerte de los bloques de publicidad → guarda
-  en `validadas/`. La grilla NO se redibuja: se conserva como sale del escaneo.
+- `mejorar_imagen`: GaussianBlur 3×3 (sigmaX=0.65) para quitar la trama de
+  impresión → estirado lineal de niveles entre `NIVEL_NEGRO` (35) y
+  `NIVEL_BLANCO` (190) con clip → guarda en `validadas/`. No binariza ni
+  redibuja: grilla, textos y publicidad se conservan como salen del escaneo.
 - `ambos` procesa imagen por imagen: rotar → guardar → recortar lo guardado.
 
 Detalles de `mejorar`:
-- `aplanar_fondo`: cierre morfológico grande estima el fondo grisáceo; dividir
-  por él deja el papel blanco. Dentro de bloques negros (fondo estimado negro)
-  se conserva el gris original para no invertir la publicidad.
-- `limpiar_ruido`: elimina componentes de tinta < `AREA_MIN_RUIDO` (granulado) y
-  rellena huecos de fondo < `AREA_MAX_HUECO` (micro-huecos del negro). Dentro de
-  los bloques de publicidad se usa `AREA_MIN_RUIDO_PUBLICIDAD` (texto grueso).
-- `reconstruir_textos`: cierre 2×2 para reconectar trazos cortados.
-- `bloques_publicidad`: apertura con núcleo cuadrado grande para localizar los
-  bloques negros macizos; dentro de ellos se reaplica `limpiar_ruido` con
-  `AREA_MIN_RUIDO_PUBLICIDAD` (el texto sobre negro es grueso y admite una
-  limpieza más agresiva). La grilla y los recuadros blancos quedan intactos.
+- Desenfoque gaussiano 3×3 (sigmaX=0.65): atenúa la trama de impresión de la
+  revista sin borrar los trazos finos de la grilla ni los caracteres.
+- Estirado de niveles: `(gris - 35) * 255 / (190 - 35)` con clip a [0, 255];
+  el papel queda blanco y la tinta negra, conservando los grises intermedios
+  (no es una binarización).
 
 Detalles de detección:
 - `detect_angle`: consenso de `angulos_por_banda` (concentración de tinta por

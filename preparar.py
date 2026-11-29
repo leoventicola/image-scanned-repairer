@@ -11,7 +11,7 @@ Uso:
 Flujo por carpetas (los nombres de archivo se conservan en cada paso):
   imagenes/ --rotar--> rotadas/ --recortar--> recortadas/
   recortadas/ --normalizar--> normalizadas/ (2070 × 3000 px)
-  normalizadas/ --mejorar--> validadas/ (blanco y negro limpios)
+  normalizadas/ --mejorar--> validadas/ (sin trama y con niveles ajustados)
   Los diagnósticos (--debug) se guardan en debug/.
 
 Antes de recortar se valida la relación de aspecto contra RATIO_REF (±2%,
@@ -39,11 +39,10 @@ ALTO_NORMALIZADO = 3000
 # (0.6889-0.6919, desvío ±0.13%). Constante fija: validadas/ ahora también
 # recibe las salidas de mejorar.
 RATIO_REF = 0.690
-# Parámetros de mejorar (heurísticos sobre el lienzo 2070 × 3000).
-AREA_MIN_RUIDO = 8          # px de tinta: componentes menores son granulado
-AREA_MAX_HUECO = 25         # px de fondo: micro-huecos a rellenar en bloques
-AREA_MIN_PUBLICIDAD = 20000  # px del núcleo sólido de un bloque de publicidad
-AREA_MIN_RUIDO_PUBLICIDAD = 20   # granulado dentro de bloques (texto grueso)
+# Niveles de gris de mejorar: por debajo del negro todo es negro, por encima
+# del blanco todo es blanco; entre ambos se estira linealmente.
+NIVEL_NEGRO = 35
+NIVEL_BLANCO = 190
 
 
 def groups(indices):
@@ -412,94 +411,25 @@ def normalizar_imagen(path, outdir):
     print(f'{path.name}: normalizada a {ANCHO_NORMALIZADO}x{ALTO_NORMALIZADO} -> {destino}')
 
 
-def aplanar_fondo(gray):
-    """Fondo de papel uniforme: divide por el fondo estimado del escaneo.
-
-    Dentro de los bloques negros (publicidad) el fondo estimado también es
-    negro: allí se conserva el gris original para no invertir el bloque.
-    """
-    h, w = gray.shape
-    lado = max(15, w // 40) | 1
-    fondo = cv2.morphologyEx(gray, cv2.MORPH_CLOSE,
-        cv2.getStructuringElement(cv2.MORPH_RECT, (lado, lado)))
-    plano = cv2.divide(gray, fondo, scale=255)
-    plano[fondo < 128] = gray[fondo < 128]
-    return plano
-
-
-def binarizar_mejorada(gray):
-    """Blanco/negro puros: papel blanco y tinta negra definidos."""
-    plano = aplanar_fondo(gray)
-    return cv2.threshold(plano, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
-
-
-def limpiar_ruido(mask, min_area=AREA_MIN_RUIDO, max_hueco=AREA_MAX_HUECO):
-    """Quita el granulado del escaneo y rellena micro-huecos de los bloques."""
-    n, etiquetas, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
-    areas = stats[:, cv2.CC_STAT_AREA]
-    conserva = areas >= min_area
-    conserva[0] = False
-    limpia = np.where(conserva, 255, 0).astype(np.uint8)[etiquetas]
-    # Micro-huecos: fondo encerrado y diminuto (grano dentro del negro).
-    # Los huecos grandes (celdas, textos blancos de publicidad) se conservan.
-    n2, etiquetas2, stats2, _ = cv2.connectedComponentsWithStats(
-        cv2.bitwise_not(limpia), 4)
-    h, w = mask.shape
-    x, y, bw, bh, area = (stats2[:, i] for i in range(5))
-    borde = (x == 0) | (y == 0) | (x + bw >= w) | (y + bh >= h)
-    hueco = (~borde) & (area <= max_hueco)
-    hueco[0] = False
-    relleno = np.where(hueco, 255, 0).astype(np.uint8)[etiquetas2]
-    return np.maximum(limpia, relleno)
-
-
-def reconstruir_textos(mask):
-    """Reconecta los trazos cortados por el escaneo sin engordar caracteres."""
-    return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((2, 2), np.uint8))
-
-
-def bloques_publicidad(mask):
-    """Rectángulos de los bloques negros sólidos (publicidad, encabezados).
-
-    La apertura con un núcleo cuadrado grande solo sobrevive en zonas macizas:
-    ni la grilla ni los textos la pasan. Sus bounding boxes marcan dónde
-    aplicar una limpieza más fuerte (el texto sobre negro es grueso).
-    """
-    h, w = mask.shape
-    lado = max(15, w // 100) | 1
-    nucleo = cv2.morphologyEx(mask, cv2.MORPH_OPEN,
-        cv2.getStructuringElement(cv2.MORPH_RECT, (lado, lado)))
-    n, _, stats, _ = cv2.connectedComponentsWithStats(nucleo, 8)
-    bloques = []
-    for i in range(1, n):
-        if stats[i, cv2.CC_STAT_AREA] < AREA_MIN_PUBLICIDAD:
-            continue
-        x, y, bw, bh = (int(v) for v in stats[i, :4])
-        margen = lado // 2
-        x0, y0 = max(0, x - margen), max(0, y - margen)
-        x1, y1 = min(w, x + bw + margen), min(h, y + bh + margen)
-        bloques.append((x0, y0, x1 - x0, y1 - y0))
-    return bloques
-
-
 def mejorar_imagen(path, outdir):
-    """Limpia una imagen normalizada (ruido, contraste, textos); la guarda.
+    """Quita la trama de impresión y estira los niveles de gris; guarda.
 
-    La grilla y la publicidad se conservan tal como salen del escaneo: solo
-    se limpian, no se redibujan.
+    No binariza ni redibuja nada: la grilla, los textos y la publicidad se
+    conservan tal como salen del escaneo, solo con menos ruido y más contraste.
     """
     gray = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
     if gray is None:
         raise ValueError('No se pudo leer la imagen')
-    mask = binarizar_mejorada(gray)
-    salida = reconstruir_textos(limpiar_ruido(mask))
-    for x, y, bw, bh in bloques_publicidad(mask):
-        # Dentro del bloque el texto es grueso: se puede limpiar más fuerte.
-        salida[y:y + bh, x:x + bw] = limpiar_ruido(
-            mask[y:y + bh, x:x + bw], AREA_MIN_RUIDO_PUBLICIDAD)
+    # 1. Eliminar el ruido de la trama de impresión.
+    denoised = cv2.GaussianBlur(gray, (3, 3), sigmaX=0.65)
+    # 2. Ajustar los niveles de gris (negro y blanco definidos).
+    result = np.clip(
+        (denoised.astype(np.float32) - NIVEL_NEGRO)
+        * 255 / (NIVEL_BLANCO - NIVEL_NEGRO),
+        0, 255).astype(np.uint8)
     outdir.mkdir(parents=True, exist_ok=True)
     target = outdir / path.name
-    cv2.imwrite(str(target), cv2.bitwise_not(salida))
+    cv2.imwrite(str(target), result)
     print(f'{path.name}: mejorada -> {target}')
     return target
 
