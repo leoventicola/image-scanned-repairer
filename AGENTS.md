@@ -19,6 +19,7 @@ directorio de trabajo) y los nombres de archivo se conservan en cada paso:
     .venv/bin/python preparar.py rotar      # imagenes/ -> rotadas/
     .venv/bin/python preparar.py recortar   # rotadas/ -> recortadas/
     .venv/bin/python preparar.py normalizar # recortadas/ -> normalizadas/
+    .venv/bin/python preparar.py mejorar    # normalizadas/ -> validadas/
     .venv/bin/python preparar.py ambos --debug  # rotar + recortar
 
 Opciones: `--angle` (ángulo manual, solo rotar/ambos; se ignora con advertencia
@@ -32,7 +33,8 @@ y `--sin-validar` (saltea el gate).
 - `validar_relacion_aspecto` corre en `recortar_tabla` después de
   `detect_bounds` y antes de cortar/escribir: relación ancho/alto de los
   límites detectados contra `RATIO_REF = 0.690` (mediana de las tablas
-  aprobadas en `validadas/`, rango 0.6889-0.6919).
+  aprobadas, rango 0.6889-0.6919). Constante fija: `validadas/` ahora también
+  recibe las salidas de `mejorar`.
 - Gate estricto para todas las páginas, sin exenciones. Fuera de tolerancia:
   `ValueError`, no se escribe el recorte, `main()` reporta `ERROR` y continúa
   (código de salida 1).
@@ -40,17 +42,20 @@ y `--sin-validar` (saltea el gate).
   tabla hasta el pie MODELO: la publicidad de pie o intercalada queda dentro
   del recorte (no se corta). Política decidida tras el caso 005, donde el corte
   de publicidad perdía la última fila y la exención del gate lo dejaba pasar.
-- `validadas/` — recortes aprobados manualmente; fuente de `RATIO_REF`.
+- `validadas/` — salidas de `mejorar` (sobrescribe todo, incluido el trabajo
+  manual previo); históricamente fuente de `RATIO_REF`.
 
 ## Estructura de carpetas
 - `imagenes/` — escaneos de entrada (no modificar ni borrar).
 - `rotadas/` — imágenes enderezadas; salida de `rotar`, entrada de `recortar`.
 - `recortadas/` — tablas recortadas; entrada de `normalizar`.
-- `normalizadas/` — salidas de `normalizar` (lienzo canónico uniforme).
+- `normalizadas/` — salidas de `normalizar` (lienzo canónico uniforme);
+  entrada de `mejorar`.
 - `debug/` — diagnósticos: `<stem>_limites.png` (rectángulo de recorte) y
   `<stem>_angulo.png` (ángulo aplicado en azul: texto, línea horizontal de
   referencia, línea inclinada y arco).
-- `validadas/` — recortes aprobados manualmente (referencia de aspecto).
+- `validadas/` — salidas de `mejorar`: sin trama y con niveles ajustados,
+  mismo lienzo 2070 × 3000 y mismo nombre.
 - `tablas/` — salidas del flujo antiguo (legacy, no se usa ni se borra).
 - `preparar.py` — script único (CLI + pipeline).
 
@@ -61,7 +66,18 @@ y `--sin-validar` (saltea el gate).
 - `recortar_tabla`: detect_bounds (con fallback_vertical_bounds) → gate de
   aspecto → recorte con padding/offsets → guarda en `recortadas/`.
 - `normalizar_imagen`: lienzo canónico uniforme sobre las recortadas.
+- `mejorar_imagen`: GaussianBlur 3×3 (sigmaX=0.65) para quitar la trama de
+  impresión → estirado lineal de niveles entre `NIVEL_NEGRO` (35) y
+  `NIVEL_BLANCO` (190) con clip → guarda en `validadas/`. No binariza ni
+  redibuja: grilla, textos y publicidad se conservan como salen del escaneo.
 - `ambos` procesa imagen por imagen: rotar → guardar → recortar lo guardado.
+
+Detalles de `mejorar`:
+- Desenfoque gaussiano 3×3 (sigmaX=0.65): atenúa la trama de impresión de la
+  revista sin borrar los trazos finos de la grilla ni los caracteres.
+- Estirado de niveles: `(gris - 35) * 255 / (190 - 35)` con clip a [0, 255];
+  el papel queda blanco y la tinta negra, conservando los grises intermedios
+  (no es una binarización).
 
 Detalles de detección:
 - `detect_angle`: consenso de `angulos_por_banda` (concentración de tinta por
@@ -90,7 +106,8 @@ Detalles de detección:
   captura, imprime `ERROR <archivo>: ...` y termina con código 1 si hubo fallos
   (pero continúa procesando el resto).
 - `recortar` sin imágenes en `rotadas/` es un error de CLI: pide ejecutar
-  `rotar` primero.
+  `rotar` primero. `mejorar` sin imágenes en `normalizadas/` pide ejecutar
+  `normalizar` primero.
 - Rutas con `pathlib.Path`; extensiones válidas en la constante `EXTS`
   (.png, .jpg, .jpeg, .tif, .tiff, .webp); carpetas en constantes `DIR_*`.
 - Parámetros de detección son heurísticos (fracciones de w/h); al ajustarlos,

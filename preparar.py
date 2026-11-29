@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Endereza páginas escaneadas, recorta y normaliza la tabla.
+"""Endereza páginas escaneadas, recorta, normaliza y limpia la tabla.
 
 Uso:
   python preparar.py rotar
   python preparar.py recortar --debug
   python preparar.py ambos --padding 2
   python preparar.py normalizar
+  python preparar.py mejorar --debug
 
 Flujo por carpetas (los nombres de archivo se conservan en cada paso):
   imagenes/ --rotar--> rotadas/ --recortar--> recortadas/
   recortadas/ --normalizar--> normalizadas/ (2070 × 3000 px)
+  normalizadas/ --mejorar--> validadas/ (sin trama y con niveles ajustados)
   Los diagnósticos (--debug) se guardan en debug/.
 
 Antes de recortar se valida la relación de aspecto contra RATIO_REF (±2%,
@@ -29,12 +31,24 @@ DIR_IMAGENES = Path('imagenes')
 DIR_ROTADAS = Path('rotadas')
 DIR_RECORTADAS = Path('recortadas')
 DIR_NORMALIZADAS = Path('normalizadas')
+DIR_VALIDADAS = Path('validadas')
 DIR_DEBUG = Path('debug')
 ANCHO_NORMALIZADO = 2070
 ALTO_NORMALIZADO = 3000
-# Relación ancho/alto de referencia: mediana de las tablas aprobadas en
-# validadas/ (0.6889-0.6919, desvío ±0.13%).
+# Relación ancho/alto de referencia: mediana de las tablas aprobadas
+# (0.6889-0.6919, desvío ±0.13%). Constante fija: validadas/ ahora también
+# recibe las salidas de mejorar.
 RATIO_REF = 0.690
+# Niveles de gris de mejorar: por debajo del negro todo es negro, por encima
+# del blanco todo es blanco; entre ambos se estira linealmente.
+
+#El nivel gausseano tiene va de 0.1 a 1
+
+#Hasta ahora el mejor resultado lo obtuve con NIVEL_NEGRO = 60 NIVEL_BLANCO = 240 NIVEL_GAUSSIANO = 1 
+
+NIVEL_NEGRO = 60
+NIVEL_BLANCO = 240
+NIVEL_GAUSSIANO = 1
 
 
 def groups(indices):
@@ -403,11 +417,35 @@ def normalizar_imagen(path, outdir):
     print(f'{path.name}: normalizada a {ANCHO_NORMALIZADO}x{ALTO_NORMALIZADO} -> {destino}')
 
 
+def mejorar_imagen(path, outdir):
+    """Quita la trama de impresión y estira los niveles de gris; guarda.
+
+    No binariza ni redibuja nada: la grilla, los textos y la publicidad se
+    conservan tal como salen del escaneo, solo con menos ruido y más contraste.
+    """
+    gray = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if gray is None:
+        raise ValueError('No se pudo leer la imagen')
+    # 1. Eliminar el ruido de la trama de impresión.
+    denoised = cv2.GaussianBlur(gray, (3, 3), sigmaX=NIVEL_GAUSSIANO)
+    # 2. Ajustar los niveles de gris (negro y blanco definidos).
+    result = np.clip(
+        (denoised.astype(np.float32) - NIVEL_NEGRO)
+        * 255 / (NIVEL_BLANCO - NIVEL_NEGRO),
+        0, 255).astype(np.uint8)
+    outdir.mkdir(parents=True, exist_ok=True)
+    target = outdir / path.name
+    cv2.imwrite(str(target), result)
+    print(f'{path.name}: mejorada -> {target}')
+    return target
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('accion', choices=['rotar', 'recortar', 'ambos', 'normalizar'],
+    p.add_argument('accion', choices=['rotar', 'recortar', 'ambos', 'normalizar', 'mejorar'],
                    help='rotar: imagenes/ -> rotadas/; recortar: rotadas/ -> recortadas/; '
-                        'ambos: rotar y recortar; normalizar: recortadas/ -> normalizadas/')
+                        'ambos: rotar y recortar; normalizar: recortadas/ -> normalizadas/; '
+                        'mejorar: normalizadas/ -> validadas/')
     p.add_argument('--debug', action='store_true',
                    help='Guardar diagnósticos en debug/ (rectángulo de recorte y ángulo de rotación en azul)')
     p.add_argument('--angle', type=float, help='Ángulo manual en grados (rotar/ambos); omitir para autodetección')
@@ -428,6 +466,16 @@ def main():
         for path in paths:
             try:
                 normalizar_imagen(path, DIR_NORMALIZADAS)
+            except Exception as exc:
+                errors += 1
+                print(f'ERROR {path.name}: {exc}')
+    elif args.accion == 'mejorar':
+        paths = listar_imagenes(DIR_NORMALIZADAS)
+        if not paths:
+            p.error('No hay imágenes en normalizadas/, ejecutá primero: python preparar.py normalizar')
+        for path in paths:
+            try:
+                mejorar_imagen(path, DIR_VALIDADAS)
             except Exception as exc:
                 errors += 1
                 print(f'ERROR {path.name}: {exc}')
