@@ -24,9 +24,8 @@ directorio de trabajo) y los nombres de archivo se conservan en cada paso:
 
 Opciones: `--angle` (ángulo manual, solo rotar/ambos; se ignora con advertencia
 en recortar), `--padding`, `--top-offset`, `--bottom-offset`, `--debug`
-(guarda en `debug/`: `<stem>_limites.png` con el rectángulo de recorte,
-`<stem>_angulo.png` con el ángulo de rotación marcado en azul y
-`<stem>_grilla.png` con la grilla detectada por `mejorar` en rojo),
+(guarda en `debug/`: `<stem>_limites.png` con el rectángulo de recorte y
+`<stem>_angulo.png` con el ángulo de rotación marcado en azul),
 `--tolerancia` (tolerancia relativa del gate de aspecto, default 0.02 = ±2%)
 y `--sin-validar` (saltea el gate).
 
@@ -52,10 +51,9 @@ y `--sin-validar` (saltea el gate).
 - `recortadas/` — tablas recortadas; entrada de `normalizar`.
 - `normalizadas/` — salidas de `normalizar` (lienzo canónico uniforme);
   entrada de `mejorar`.
-- `debug/` — diagnósticos: `<stem>_limites.png` (rectángulo de recorte),
+- `debug/` — diagnósticos: `<stem>_limites.png` (rectángulo de recorte) y
   `<stem>_angulo.png` (ángulo aplicado en azul: texto, línea horizontal de
-  referencia, línea inclinada y arco) y `<stem>_grilla.png` (grilla de
-  `mejorar` en rojo).
+  referencia, línea inclinada y arco).
 - `validadas/` — salidas de `mejorar`: blanco/negro limpios, mismo lienzo
   2070 × 3000 y mismo nombre.
 - `tablas/` — salidas del flujo antiguo (legacy, no se usa ni se borra).
@@ -69,7 +67,8 @@ y `--sin-validar` (saltea el gate).
   aspecto → recorte con padding/offsets → guarda en `recortadas/`.
 - `normalizar_imagen`: lienzo canónico uniforme sobre las recortadas.
 - `mejorar_imagen`: binarizar_mejorada (aplanar_fondo + Otsu) → limpiar_ruido →
-  reconstruir_textos → reconstruir_grilla → guarda en `validadas/`.
+  reconstruir_textos → limpieza fuerte de los bloques de publicidad → guarda
+  en `validadas/`. La grilla NO se redibuja: se conserva como sale del escaneo.
 - `ambos` procesa imagen por imagen: rotar → guardar → recortar lo guardado.
 
 Detalles de `mejorar`:
@@ -80,15 +79,10 @@ Detalles de `mejorar`:
   rellena huecos de fondo < `AREA_MAX_HUECO` (micro-huecos del negro). Dentro de
   los bloques de publicidad se usa `AREA_MIN_RUIDO_PUBLICIDAD` (texto grueso).
 - `reconstruir_textos`: cierre 2×2 para reconectar trazos cortados.
-- `reconstruir_grilla`: horizontales sobre el fondo aplanado con umbral
-  permisivo (<200), verticales sobre la máscara limpia; candidatos = bandas
-  finas; `reticula` ajusta paso (autocorrelación, `paso_reticula`) y fase,
-  descarta espurios y completa huecos sin salir de los extremos. Cada
-  separador se limpia de su versión degradada y se repinta recto (~3 px) solo
-  en zona `libre` (fuera de filas macizas y recuadros blancos de publicidad).
-  Los bloques negros (`bloques_publicidad`) se pegan al final. Si las
-  verticales no se recuperan con confianza (12-30 columnas), se conservan las
-  originales (`columnas = []`) en vez de inventar grilla.
+- `bloques_publicidad`: apertura con núcleo cuadrado grande para localizar los
+  bloques negros macizos; dentro de ellos se reaplica `limpiar_ruido` con
+  `AREA_MIN_RUIDO_PUBLICIDAD` (el texto sobre negro es grueso y admite una
+  limpieza más agresiva). La grilla y los recuadros blancos quedan intactos.
 
 Detalles de detección:
 - `detect_angle`: consenso de `angulos_por_banda` (concentración de tinta por

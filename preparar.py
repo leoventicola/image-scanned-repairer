@@ -430,8 +430,7 @@ def aplanar_fondo(gray):
 def binarizar_mejorada(gray):
     """Blanco/negro puros: papel blanco y tinta negra definidos."""
     plano = aplanar_fondo(gray)
-    mask = cv2.threshold(plano, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
-    return mask, plano
+    return cv2.threshold(plano, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
 
 
 def limpiar_ruido(mask, min_area=AREA_MIN_RUIDO, max_hueco=AREA_MAX_HUECO):
@@ -459,104 +458,12 @@ def reconstruir_textos(mask):
     return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((2, 2), np.uint8))
 
 
-def mascara_lineas(mask, horizontal, gap, largo=None):
-    """Separadores largos de la grilla, puenteando los cortes del escaneo."""
-    h, w = mask.shape
-    if largo is None:
-        largo = max(35, (w // 25) if horizontal else (h // 28))
-    cierre = (gap, 1) if horizontal else (1, gap)
-    apertura = (largo, 1) if horizontal else (1, largo)
-    cerrada = cv2.morphologyEx(mask, cv2.MORPH_CLOSE,
-        cv2.getStructuringElement(cv2.MORPH_RECT, cierre)) if gap else mask
-    return cv2.morphologyEx(cerrada, cv2.MORPH_OPEN,
-        cv2.getStructuringElement(cv2.MORPH_RECT, apertura))
-
-
-def bandas_separadores(perfil, umbral, max_grosor):
-    """Bandas finas de líneas: (centro, grosor, cobertura máxima)."""
-    bandas = groups(np.flatnonzero(perfil >= umbral))
-    return [(int(round(g.mean())), len(g), float(perfil[g].max()))
-            for g in bandas if len(g) <= max_grosor]
-
-
-def paso_reticula(perfil, lo=20, hi=150):
-    """Paso de la retícula: desplazamiento que maximiza la autocorrelación.
-
-    Usa el perfil continuo (no los centros candidatos) para que los trazos
-    de texto, que repiten el mismo paso que las líneas, no lo falseen.
-    """
-    perfil = perfil.astype(float)
-    perfil = perfil - perfil.mean()
-    scores = {}
-    for s in range(lo, hi + 1):
-        scores[s] = float(np.dot(perfil[:-s], perfil[s:])) / (len(perfil) - s)
-    maximo = max(scores.values())
-    # El menor desplazamiento con autocorrelación casi máxima: el paso
-    # fundamental, no un armónico (que duplicaría el paso y rayaría el texto).
-    paso = min(s for s in scores if scores[s] >= .95 * maximo)
-    # Interpolación parabólica: el paso real es fraccionario y el error debe
-    # no acumularse a lo largo de la tabla.
-    if lo < paso < hi:
-        a, b, c = scores[paso - 1], scores[paso], scores[paso + 1]
-        denominador = a - 2 * b + c
-        if denominador < 0:
-            paso += 0.5 * (a - c) / denominador
-    return float(paso)
-
-
-def fusionar(centros, tol):
-    """Une candidatos a distancia <= tol (una misma línea partida)."""
-    fusion = []
-    for c in sorted(centros):
-        if fusion and c - fusion[-1] <= tol:
-            fusion[-1] = (fusion[-1] + c) // 2
-        else:
-            fusion.append(c)
-    return fusion
-
-
-def reticula(centros, extremos, paso):
-    """Ajusta la retícula regular de la grilla.
-
-    Los candidatos espurios (trazos de texto) quedan fuera de fase y se
-    descartan; los separadores perdidos por el escaneo se completan en los
-    huecos de la retícula. No se agregan filas/columnas fuera de los extremos.
-    """
-    centros = sorted(centros)
-    if paso is None or len(centros) < 3:
-        return sorted(set(centros) | set(extremos))
-    fases = np.mod(centros, paso)
-    angulos = fases / paso * 2 * np.pi
-    fase = float(np.angle(np.mean(np.exp(1j * angulos)))) / (2 * np.pi) * paso % paso
-
-    def desvio(c):
-        d = (c - fase) % paso
-        return min(d, paso - d)
-
-    ajustados = [c for c in centros if desvio(c) <= 6]
-    if not ajustados:
-        return sorted(set(centros) | set(extremos))
-    if len(ajustados) >= 3:
-        # Regresión centro = fase + k * paso: afina el paso fraccionario y
-        # evita que el error se acumule a lo largo de la tabla.
-        ks = np.round((np.asarray(ajustados) - fase) / paso)
-        paso, fase = (float(v) for v in np.polyfit(ks, ajustados, 1))
-    k0 = int(round((ajustados[0] - fase) / paso))
-    k1 = int(round((ajustados[-1] - fase) / paso))
-    salida = []
-    for k in range(k0, k1 + 1):
-        pos = fase + k * paso
-        cercano = min(ajustados, key=lambda c: abs(c - pos))
-        salida.append(int(round(cercano if abs(cercano - pos) <= 3 else pos)))
-    return fusionar(sorted(set(salida) | set(extremos)), 6)
-
-
 def bloques_publicidad(mask):
     """Rectángulos de los bloques negros sólidos (publicidad, encabezados).
 
     La apertura con un núcleo cuadrado grande solo sobrevive en zonas macizas:
-    ni la grilla ni los textos la pasan. Sus bounding boxes marcan dónde pegar
-    el original limpio para que ninguna línea redibujada cruce la publicidad.
+    ni la grilla ni los textos la pasan. Sus bounding boxes marcan dónde
+    aplicar una limpieza más fuerte (el texto sobre negro es grueso).
     """
     h, w = mask.shape
     lado = max(15, w // 100) | 1
@@ -575,137 +482,25 @@ def bloques_publicidad(mask):
     return bloques
 
 
-def reconstruir_grilla(mask, plano):
-    """Redibuja rectas las filas y columnas detectadas, sin inventar ninguna.
+def mejorar_imagen(path, outdir):
+    """Limpia una imagen normalizada (ruido, contraste, textos); la guarda.
 
-    Las horizontales del escaneo son tenues: se detectan sobre el fondo
-    aplanado con umbral permisivo; las verticales, sobre la máscara limpia.
-    Cada separador se limpia de su versión degradada (solo donde había
-    trazos) y se repinta como una línea recta de ~3 px en la zona libre:
-    fuera de los bloques macizos y de los recuadros blancos de publicidad,
-    que no reciben líneas. Al final se pegan los bloques de publicidad.
+    La grilla y la publicidad se conservan tal como salen del escaneo: solo
+    se limpian, no se redibujan.
     """
-    h, w = mask.shape
-    tenue = np.where(plano < 200, 255, 0).astype(np.uint8)
-    horiz = mascara_lineas(tenue, True, max(15, w // 80))
-    vert = mascara_lineas(mask, False, 0)
-    vert_tenue = mascara_lineas(tenue, False, max(9, h // 300))
-    perfil_h = (horiz > 0).sum(axis=1)
-    perfil_v = (vert > 0).sum(axis=0)
-    # Filas macizas (encabezado, publicidad): la grilla no las raya, para no
-    # cortar los textos blancos sobre negro.
-    macizas = (cv2.morphologyEx(mask, cv2.MORPH_OPEN,
-        cv2.getStructuringElement(cv2.MORPH_RECT, (max(150, w // 14), 1))) > 0
-        ).sum(axis=1) >= max(150, w // 14)
-    centros_h = [c for c, gr, _ in bandas_separadores(perfil_h, w * .6, 6) if gr >= 2]
-    filas = reticula(centros_h,
-                     [c for c, _, _ in bandas_separadores(perfil_h, w * .9, 10)],
-                     paso_reticula(perfil_h, 25, 60))
-    # Una columna de la grilla cruza la mayoría de los separadores: eso
-    # descarta trazos de texto y módulos de QR que solo viven en el medio.
-    # Trazos verticales de al menos media fila: los caracteres (~20 px) y los
-    # módulos de QR no los alcanzan; las columnas de la grilla sí.
-    vert_largas = cv2.morphologyEx(vert_tenue, cv2.MORPH_OPEN,
-        cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(60, h // 50))))
-    cand_v = []
-    for c, _, _ in bandas_separadores((vert_tenue > 0).sum(axis=0), h * .4, 8):
-        cruces = sum(vert_largas[max(0, y - 2):y + 3, c].any() for y in filas)
-        if cruces >= len(filas) * .5:
-            cand_v.append(c)
-    extremos_v = [c for c, _, _ in bandas_separadores(perfil_v, h * .75, 10)]
-    # Bordes laterales: extremos de las horizontales del cuerpo (la mediana
-    # ignora el pie MODELO y los bloques, que llegan al borde de la hoja).
-    # Con un tramo mínimo más corto se recupera el último segmento de cada
-    # horizontal (el borde derecho), que el kernel de detección descarta.
-    horiz_ext = mascara_lineas(tenue, True, max(15, w // 80),
-                               largo=max(35, w // 30))
-    mins, maxs = [], []
-    for y, _, _ in bandas_separadores(perfil_h, w * .6, 6):
-        if macizas[y]:
-            continue
-        xs = np.flatnonzero(horiz_ext[y] > 0)
-        if len(xs):
-            mins.append(int(xs.min()))
-            maxs.append(int(xs.max()))
-    if len(mins) >= 5:
-        extremos_v += [int(np.median(mins)), int(np.median(maxs))]
-    elif cand_v:
-        extremos_v += [min(cand_v), max(cand_v)]
-    bordes = []
-    for e in sorted(extremos_v):
-        if not bordes or e - bordes[-1] > 15:
-            bordes.append(e)
-    extremos_v = bordes
-    # Los bordes entran como extremos, no como candidatos: si no, la retícula
-    # rellenaría la columna ancha de modelos con columnas inventadas.
-    cand_v = [c for c in cand_v
-              if all(abs(c - e) > 5 for e in extremos_v)]
-    columnas = reticula(cand_v, extremos_v, paso_reticula(perfil_v, 40, 150))
-    if len(filas) < 20:
-        raise ValueError('No se detectó la grilla de la tabla')
-    # Si las verticales no se recuperan con confianza (escaneo muy degradado),
-    # se conservan las originales en vez de inventar una grilla.
-    if not 12 <= len(columnas) <= 30:
-        columnas = []
-    top, bottom = filas[0], filas[-1]
-    if columnas:
-        left, right = columnas[0], columnas[-1]
-    elif mins:
-        left, right = int(np.median(mins)), int(np.median(maxs))
-    else:
-        left, right = 0, w - 1
-    compuerta_h = cv2.dilate(horiz, np.ones((9, 9), np.uint8)) > 0
-    compuerta_v = cv2.dilate(vert_tenue, np.ones((9, 9), np.uint8)) > 0
-    compuerta_v[macizas] = False
-    # Recuadros blancos de publicidad (QR, avisos): huecos grandes y macizos
-    # de fondo; la grilla no debe rayarlos.
-    libre = np.broadcast_to(~macizas[:, None], (h, w)).copy()
-    n_h, _, st_h, _ = cv2.connectedComponentsWithStats(cv2.bitwise_not(mask), 4)
-    for i in range(1, n_h):
-        x, y, bw, bh, area = st_h[i]
-        if (x > 0 and y > 0 and x + bw < w and y + bh < h
-                and area >= w * h * .008 and area >= bw * bh * .5):
-            libre[y:y + bh, x:x + bw] = False
-    salida = mask.copy()
-    for yc in filas:
-        y0, y1 = max(0, yc - 3), min(h, yc + 4)
-        zona = compuerta_h[y0:y1, left:right + 1] & libre[y0:y1, left:right + 1]
-        salida[y0:y1, left:right + 1][zona] = 0
-        salida[yc - 1:yc + 2, left:right + 1][
-            libre[yc - 1:yc + 2, left:right + 1]] = 255
-    for xc in columnas:
-        x0, x1 = max(0, xc - 3), min(w, xc + 4)
-        zona = compuerta_v[top:bottom + 1, x0:x1] & libre[top:bottom + 1, x0:x1]
-        salida[top:bottom + 1, x0:x1][zona] = 0
-        salida[top:bottom + 1, xc - 1:xc + 2][
-            libre[top:bottom + 1, xc - 1:xc + 2]] = 255
+    gray = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if gray is None:
+        raise ValueError('No se pudo leer la imagen')
+    mask = binarizar_mejorada(gray)
+    salida = reconstruir_textos(limpiar_ruido(mask))
     for x, y, bw, bh in bloques_publicidad(mask):
         # Dentro del bloque el texto es grueso: se puede limpiar más fuerte.
         salida[y:y + bh, x:x + bw] = limpiar_ruido(
             mask[y:y + bh, x:x + bw], AREA_MIN_RUIDO_PUBLICIDAD)
-    return salida, filas, columnas
-
-
-def mejorar_imagen(path, outdir, debug=False):
-    """Limpia y reconstruye una imagen normalizada; la guarda en outdir."""
-    gray = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
-    if gray is None:
-        raise ValueError('No se pudo leer la imagen')
-    mask, plano = binarizar_mejorada(gray)
-    limpia = reconstruir_textos(limpiar_ruido(mask))
-    salida, filas, columnas = reconstruir_grilla(limpia, plano)
     outdir.mkdir(parents=True, exist_ok=True)
     target = outdir / path.name
     cv2.imwrite(str(target), cv2.bitwise_not(salida))
-    if debug:
-        DIR_DEBUG.mkdir(exist_ok=True)
-        marcado = cv2.cvtColor(cv2.bitwise_not(salida), cv2.COLOR_GRAY2BGR)
-        for yc in filas:
-            cv2.line(marcado, (0, yc), (marcado.shape[1] - 1, yc), (0, 0, 255), 1)
-        for xc in columnas:
-            cv2.line(marcado, (xc, 0), (xc, marcado.shape[0] - 1), (0, 0, 255), 1)
-        cv2.imwrite(str(DIR_DEBUG / (path.stem + '_grilla.png')), marcado)
-    print(f'{path.name}: grilla={len(filas)} filas x {len(columnas)} columnas -> {target}')
+    print(f'{path.name}: mejorada -> {target}')
     return target
 
 
@@ -716,7 +511,7 @@ def main():
                         'ambos: rotar y recortar; normalizar: recortadas/ -> normalizadas/; '
                         'mejorar: normalizadas/ -> validadas/')
     p.add_argument('--debug', action='store_true',
-                   help='Guardar diagnósticos en debug/ (rectángulo de recorte, ángulo de rotación en azul y grilla de mejorar)')
+                   help='Guardar diagnósticos en debug/ (rectángulo de recorte y ángulo de rotación en azul)')
     p.add_argument('--angle', type=float, help='Ángulo manual en grados (rotar/ambos); omitir para autodetección')
     p.add_argument('--padding', type=int, default=2, help='Margen alrededor de la tabla en píxeles')
     p.add_argument('--top-offset', type=int, default=0, help='Ajuste manual del borde superior en píxeles')
@@ -744,7 +539,7 @@ def main():
             p.error('No hay imágenes en normalizadas/, ejecutá primero: python preparar.py normalizar')
         for path in paths:
             try:
-                mejorar_imagen(path, DIR_VALIDADAS, args.debug)
+                mejorar_imagen(path, DIR_VALIDADAS)
             except Exception as exc:
                 errors += 1
                 print(f'ERROR {path.name}: {exc}')
