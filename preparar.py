@@ -41,8 +41,14 @@ ALTO_NORMALIZADO = 3000
 RATIO_REF = 0.690
 # Niveles de gris de mejorar: por debajo del negro todo es negro, por encima
 # del blanco todo es blanco; entre ambos se estira linealmente.
-NIVEL_NEGRO = 35
-NIVEL_BLANCO = 190
+
+#El nivel gausseano tiene va de 0.1 a 1
+
+#Hasta ahora el mejor resultado lo obtuve con NIVEL_NEGRO = 60 NIVEL_BLANCO = 240 NIVEL_GAUSSIANO = 1 
+
+NIVEL_NEGRO = 60
+NIVEL_BLANCO = 240
+NIVEL_GAUSSIANO = 1
 
 
 def groups(indices):
@@ -421,7 +427,7 @@ def mejorar_imagen(path, outdir):
     if gray is None:
         raise ValueError('No se pudo leer la imagen')
     # 1. Eliminar el ruido de la trama de impresión.
-    denoised = cv2.GaussianBlur(gray, (3, 3), sigmaX=0.65)
+    denoised = cv2.GaussianBlur(gray, (3, 3), sigmaX=NIVEL_GAUSSIANO)
     # 2. Ajustar los niveles de gris (negro y blanco definidos).
     result = np.clip(
         (denoised.astype(np.float32) - NIVEL_NEGRO)
