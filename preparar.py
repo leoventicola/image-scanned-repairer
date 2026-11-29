@@ -298,7 +298,26 @@ def listar_imagenes(carpeta):
     return sorted(x for x in carpeta.iterdir() if x.suffix.lower() in EXTS)
 
 
-def rotar_imagen(path, outdir, angle_override=None):
+def marcar_angulo(image, angle):
+    """Dibuja en azul el ángulo aplicado: texto, línea horizontal de
+    referencia, línea inclinada y arco entre ambas."""
+    azul = (255, 0, 0)
+    h, w = image.shape[:2]
+    cv2.putText(image, f'angulo={angle:+.3f} deg', (40, 90),
+                cv2.FONT_HERSHEY_SIMPLEX, 1.8, azul, 4, cv2.LINE_AA)
+    cx, cy = w // 2, 200
+    largo = 350
+    cv2.line(image, (cx - largo, cy), (cx + largo, cy), azul, 3, cv2.LINE_AA)
+    if abs(angle) >= 0.001:
+        rad = np.radians(angle)
+        x2 = int(cx + largo * np.cos(rad))
+        y2 = int(cy + largo * np.sin(rad))
+        cv2.line(image, (cx, cy), (x2, y2), azul, 3, cv2.LINE_AA)
+        cv2.ellipse(image, (cx, cy), (220, 220), 0,
+                    min(0.0, angle), max(0.0, angle), azul, 3, cv2.LINE_AA)
+
+
+def rotar_imagen(path, outdir, angle_override=None, debug=False):
     """Endereza una imagen y la guarda en outdir con el mismo nombre."""
     image = cv2.imread(str(path))
     if image is None:
@@ -309,6 +328,11 @@ def rotar_imagen(path, outdir, angle_override=None):
     outdir.mkdir(parents=True, exist_ok=True)
     target = outdir / path.name
     cv2.imwrite(str(target), rotated)
+    if debug:
+        DIR_DEBUG.mkdir(exist_ok=True)
+        marked = rotated.copy()
+        marcar_angulo(marked, angle)
+        cv2.imwrite(str(DIR_DEBUG / (path.stem + '_angulo.png')), marked)
     print(f'{path.name}: rotación={angle:+.3f}° -> {target}')
     return target
 
@@ -384,7 +408,8 @@ def main():
     p.add_argument('accion', choices=['rotar', 'recortar', 'ambos', 'normalizar'],
                    help='rotar: imagenes/ -> rotadas/; recortar: rotadas/ -> recortadas/; '
                         'ambos: rotar y recortar; normalizar: recortadas/ -> normalizadas/')
-    p.add_argument('--debug', action='store_true', help='Guardar imagen con rectángulo de recorte en debug/')
+    p.add_argument('--debug', action='store_true',
+                   help='Guardar diagnósticos en debug/ (rectángulo de recorte y ángulo de rotación en azul)')
     p.add_argument('--angle', type=float, help='Ángulo manual en grados (rotar/ambos); omitir para autodetección')
     p.add_argument('--padding', type=int, default=2, help='Margen alrededor de la tabla en píxeles')
     p.add_argument('--top-offset', type=int, default=0, help='Ajuste manual del borde superior en píxeles')
@@ -424,7 +449,7 @@ def main():
             p.error(f'No se encontraron imágenes en {DIR_IMAGENES}/')
         for path in paths:
             try:
-                rotada = rotar_imagen(path, DIR_ROTADAS, args.angle)
+                rotada = rotar_imagen(path, DIR_ROTADAS, args.angle, args.debug)
                 if args.accion == 'ambos':
                     recortar_tabla(rotada, DIR_RECORTADAS, args.debug, args.padding,
                                    args.top_offset, args.bottom_offset,

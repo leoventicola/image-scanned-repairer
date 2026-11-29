@@ -7,9 +7,10 @@ y mensajes de usuario están en español; mantener ese idioma.
 
 ## Entorno
 - Python 3.12 con venv local: usar `.venv/bin/python` (no el python del sistema).
-- Dependencias: `requirements_preparar.txt` (opencv-python >=4.8,<5; numpy >=1.24,<3).
-- Instalar: `.venv/bin/pip install -r requirements_preparar.txt`
-- No es repositorio git; no hay tests ni linter configurados.
+- Dependencias: `requirements.txt` (opencv-python >=4.8,<5; numpy >=1.24,<3).
+- Instalar: `.venv/bin/pip install -r requirements.txt`
+- Repositorio git con commits; las carpetas de datos se trackean solo mediante
+  sus `.gitignore` internos (el contenido gráfico no se commitea).
 
 ## Ejecución
 La acción es un argumento posicional; las carpetas son fijas (relativas al
@@ -17,11 +18,13 @@ directorio de trabajo) y los nombres de archivo se conservan en cada paso:
 
     .venv/bin/python preparar.py rotar      # imagenes/ -> rotadas/
     .venv/bin/python preparar.py recortar   # rotadas/ -> recortadas/
-    .venv/bin/python preparar.py ambos --debug  # flujo completo
+    .venv/bin/python preparar.py normalizar # recortadas/ -> normalizadas/
+    .venv/bin/python preparar.py ambos --debug  # rotar + recortar
 
 Opciones: `--angle` (ángulo manual, solo rotar/ambos; se ignora con advertencia
 en recortar), `--padding`, `--top-offset`, `--bottom-offset`, `--debug`
-(guarda `debug/<stem>_limites.png` con el rectángulo de recorte),
+(guarda en `debug/`: `<stem>_limites.png` con el rectángulo de recorte y
+`<stem>_angulo.png` con el ángulo de rotación marcado en azul),
 `--tolerancia` (tolerancia relativa del gate de aspecto, default 0.02 = ±2%)
 y `--sin-validar` (saltea el gate).
 
@@ -42,22 +45,30 @@ y `--sin-validar` (saltea el gate).
 ## Estructura de carpetas
 - `imagenes/` — escaneos de entrada (no modificar ni borrar).
 - `rotadas/` — imágenes enderezadas; salida de `rotar`, entrada de `recortar`.
-- `recortadas/` — tablas recortadas (salida final).
-- `debug/` — imágenes de diagnóstico con el rectángulo de límites.
+- `recortadas/` — tablas recortadas; entrada de `normalizar`.
+- `normalizadas/` — salidas de `normalizar` (lienzo canónico uniforme).
+- `debug/` — diagnósticos: `<stem>_limites.png` (rectángulo de recorte) y
+  `<stem>_angulo.png` (ángulo aplicado en azul: texto, línea horizontal de
+  referencia, línea inclinada y arco).
 - `validadas/` — recortes aprobados manualmente (referencia de aspecto).
 - `tablas/` — salidas del flujo antiguo (legacy, no se usa ni se borra).
 - `preparar.py` — script único (CLI + pipeline).
 
 ## Pipeline (orden de funciones)
-- `rotar_imagen`: binary_ink → line_masks → detect_angle → rotate_keep_canvas
-  → guarda en `rotadas/` con el mismo nombre.
-- `recortar_tabla`: detect_bounds (con fallback_vertical_bounds) → recorte con
-  padding/offsets → guarda en `recortadas/` con el mismo nombre.
+- `rotar_imagen`: detect_angle → rotate_keep_canvas → guarda en `rotadas/` con
+  el mismo nombre; con `--debug` guarda además la guía de ángulo en azul
+  (`marcar_angulo`).
+- `recortar_tabla`: detect_bounds (con fallback_vertical_bounds) → gate de
+  aspecto → recorte con padding/offsets → guarda en `recortadas/`.
+- `normalizar_imagen`: lienzo canónico uniforme sobre las recortadas.
 - `ambos` procesa imagen por imagen: rotar → guardar → recortar lo guardado.
 
 Detalles de detección:
-- `detect_angle`: HoughLinesP sobre máscara de líneas horizontales; mediana
-  ponderada por longitud, limitada a ±5°, ignora ángulos < 0.08°.
+- `detect_angle`: consenso de `angulos_por_banda` (concentración de tinta por
+  cizalla en tres bandas verticales de la página, búsqueda gruesa ±5° y fina
+  ±0.25°); si las tres bandas coinciden dentro de 0.15° usa su mediana, si no
+  cae a `detectar_angulo_hough` (HoughLinesP sobre máscara horizontal, mediana
+  ponderada por longitud, ±5°, ignora < 0.08°).
 - `rotate_keep_canvas`: expande el lienzo para no perder contenido, fondo
   blanco, interpolación cúbica.
 - `line_masks`: cierre horizontal previo (gap ~w/60) para puentear los trazos
